@@ -146,7 +146,8 @@ button, input, select { font: inherit; }
 .lang-switch { display: inline-flex; margin-left: auto; border: 1px solid rgba(0, 0, 0, .15); border-radius: 999px; overflow: hidden; flex: none; }
 .lang-switch button { padding: .3rem .6rem; font-size: .78rem; font-weight: 700; background: transparent; border: 0; border-radius: 0; color: inherit; opacity: .65; min-height: 0; }
 .lang-switch button.on { background: var(--bordeaux-700); color: #fff; opacity: 1; }
-.bar-actions { display: flex; align-items: center; gap: .6rem; }
+.bar-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: .3rem .6rem; min-width: 0; }
+.scan .bar > div:first-child { min-width: 0; }
 .bar .lang-switch { border-color: rgba(255, 255, 255, .35); }
 
 /* ---- Phone history (tâche 34): last scans of this phone, read only ---------------- */

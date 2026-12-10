@@ -48,6 +48,8 @@ export const fr = {
   "camera.denied": "Accès à la caméra refusé. Autorisez-le dans le navigateur.",
   "camera.reader": "Lecteur de QR indisponible. Utilisez la saisie du matricule.",
   "camera.tap": "Touchez ici pour activer la caméra",
+  "camera.busy": "La caméra est utilisée par une autre application. Fermez-la puis rouvrez BHH Access.",
+  "camera.none": "Aucune caméra utilisable sur ce téléphone. Utilisez la saisie du matricule.",
   // --- result
   "result.doubleEntry": "⚠ Double entrée détectée : la personne n'est pas ressortie",
   "result.lastEntry": "Entrée enregistrée à",
@@ -104,6 +106,8 @@ export const en: Record<MessageKey, string> = {
   "camera.denied": "Camera access denied. Allow it in the browser.",
   "camera.reader": "QR reader unavailable. Type the employee number instead.",
   "camera.tap": "Tap here to turn the camera on",
+  "camera.busy": "The camera is used by another app. Close it, then reopen BHH Access.",
+  "camera.none": "No usable camera on this phone. Type the employee number instead.",
   "result.doubleEntry": "⚠ Double entry detected: the person did not go out",
   "result.lastEntry": "Entry recorded at",
   "result.tap": "Tap to continue",

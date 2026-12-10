@@ -11,6 +11,7 @@ interface Props {
 const CROP_RATIO = 0.8; // analyse the centre square (the viewfinder), not the whole picture
 const CROP_MAX_SIDE = 720; // enough pixels for a 4 cm badge, cheap to decode
 const MIN_INTERVAL_MS = 90; // ~11 analyses per second, never two at the same time
+const NO_PICTURE_MS = 3000; // no image by then: offer the agent a tap to reopen the camera
 
 export function QrScanner({ active, onDetect }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -31,6 +32,7 @@ export function QrScanner({ active, onDetect }: Props) {
     let timer = 0;
     let stopped = false;
     let decoder: QrDecoder | null = null;
+    let watchdog = 0;
 
     const resume = () => {
       if (document.visibilityState !== "visible" || stopped) return;
@@ -48,7 +50,7 @@ export function QrScanner({ active, onDetect }: Props) {
       if (!video || stopped) return;
       try {
         await video.play();
-        setNeedsTap(false);
+        if (video.videoWidth) setNeedsTap(false);
       } catch {
         setNeedsTap(true);
       }
@@ -60,13 +62,17 @@ export function QrScanner({ active, onDetect }: Props) {
         return;
       }
       const decoderReady = getQrDecoder(); // loads while the camera starts
+      // Watchdog: some iPhones never deliver a picture and never report an error (black viewfinder).
+      // With no image after a few seconds, the agent is offered a tap, which reopens the camera
+      // from a touch (what iOS accepts most reliably).
+      watchdog = window.setTimeout(() => {
+        const video = videoRef.current;
+        if (!stopped && (!video || !video.videoWidth)) setNeedsTap(true);
+      }, NO_PICTURE_MS);
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } },
-          audio: false,
-        });
-      } catch {
-        setError(t("camera.denied"));
+        stream = await openCamera();
+      } catch (err) {
+        setError(cameraError(err));
         return;
       }
       const video = videoRef.current;
@@ -74,6 +80,7 @@ export function QrScanner({ active, onDetect }: Props) {
         stream.getTracks().forEach((track) => track.stop());
         return;
       }
+      video.onloadeddata = () => setNeedsTap(false);
       // iOS Safari plays a camera stream only when the element really carries these attributes;
       // React sets `muted` as a property only, so they are written here before the stream is attached.
       video.muted = true;
@@ -126,6 +133,7 @@ export function QrScanner({ active, onDetect }: Props) {
     return () => {
       stopped = true;
       window.clearTimeout(timer);
+      window.clearTimeout(watchdog);
       document.removeEventListener("visibilitychange", resume);
       stream?.getTracks().forEach((track) => track.stop());
     };
@@ -133,8 +141,12 @@ export function QrScanner({ active, onDetect }: Props) {
 
   const tapToStart = () => {
     const video = videoRef.current;
-    if (!video) return;
-    video.play().then(() => setNeedsTap(false), () => setAttempt((n) => n + 1));
+    setNeedsTap(false);
+    if (video?.srcObject && video.videoWidth) {
+      void video.play().catch(() => setAttempt((n) => n + 1));
+    } else {
+      setAttempt((n) => n + 1); // no picture at all: close the camera and open it again
+    }
   };
 
   if (error) return <p role="alert" className="error center">{error}</p>;
@@ -148,6 +160,28 @@ export function QrScanner({ active, onDetect }: Props) {
       )}
     </div>
   );
+}
+
+/** Back camera in good resolution; if the phone refuses these settings, the plainest request. */
+async function openCamera(): Promise<MediaStream> {
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+      audio: false,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && (err.name === "NotAllowedError" || err.name === "SecurityError")) throw err;
+    return navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" }, audio: false });
+  }
+}
+
+/** A message the agent can act on, with the browser's error name to help the support. */
+function cameraError(err: unknown): string {
+  const name = err instanceof DOMException ? err.name : "";
+  if (name === "NotAllowedError" || name === "SecurityError") return t("camera.denied");
+  if (name === "NotReadableError" || name === "AbortError") return t("camera.busy");
+  if (name === "NotFoundError" || name === "OverconstrainedError") return t("camera.none");
+  return `${t("camera.denied")}${name ? ` (${name})` : ""}`;
 }
 
 /** Ask for continuous autofocus where the camera supports it (Android); ignored elsewhere. */
