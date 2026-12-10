@@ -12,6 +12,9 @@ const CROP_RATIO = 0.8; // analyse the centre square (the viewfinder), not the w
 const CROP_MAX_SIDE = 720; // enough pixels for a 4 cm badge, cheap to decode
 const MIN_INTERVAL_MS = 90; // ~11 analyses per second, never two at the same time
 const NO_PICTURE_MS = 3000; // no image by then: offer the agent a tap to reopen the camera
+const REOPEN_DELAY_MS = 700; // camera cut by iOS: reopen after the sound has started
+const MAX_AUTO_REOPEN = 3; // automatic reopenings allowed within ENDINGS_WINDOW_MS
+const ENDINGS_WINDOW_MS = 15000;
 
 export function QrScanner({ active, onDetect }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -28,6 +31,7 @@ export function QrScanner({ active, onDetect }: Props) {
   const freshRef = useRef(false); // next opening must close the camera first (second tap)
   const tapsRef = useRef(0);
   const watchdogRef = useRef(0);
+  const endingsRef = useRef<number[]>([]); // when iOS cut the camera lately (automatic reopenings)
 
   onDetectRef.current = onDetect;
   activeRef.current = active;
@@ -86,6 +90,24 @@ export function QrScanner({ active, onDetect }: Props) {
         tapsRef.current = 0;
         setNeedsTap(false);
       };
+      // In the app installed on the home screen, iOS ends the camera when the page makes a sound
+      // (voice announcement, beep). Open it again by itself, a moment later; after several cuts in
+      // a short time, leave it to the agent's tap.
+      stream.getVideoTracks()[0]?.addEventListener("ended", () => {
+        if (stopped) return;
+        const now = Date.now();
+        endingsRef.current = [...endingsRef.current.filter((at) => now - at < ENDINGS_WINDOW_MS), now];
+        if (endingsRef.current.length > MAX_AUTO_REOPEN) {
+          setDiagnostic(`${describe(videoRef.current)} · ${endingsRef.current.length} coupures`);
+          setNeedsTap(true);
+          return;
+        }
+        window.setTimeout(() => {
+          if (stopped) return;
+          freshRef.current = true;
+          setAttempt((n) => n + 1);
+        }, REOPEN_DELAY_MS);
+      });
       attach(video, stream);
       await video.play().catch(() => undefined); // refused: the watchdog offers the tap
       void enableContinuousFocus(stream);
@@ -154,6 +176,7 @@ export function QrScanner({ active, onDetect }: Props) {
       armWatchdog();
     } else {
       tapsRef.current = 0;
+      endingsRef.current = []; // the agent asks again: automatic reopenings allowed again
       freshRef.current = true;
       setAttempt((n) => n + 1);
     }
