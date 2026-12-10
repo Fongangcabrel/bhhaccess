@@ -19,42 +19,47 @@ export function QrScanner({ active, onDetect }: Props) {
   const onDetectRef = useRef(onDetect);
   const activeRef = useRef(active);
   const [error, setError] = useState<string | null>(null);
-  // Safari can refuse to start the video on its own: the agent then taps the viewfinder once.
+  // No picture: the agent taps the viewfinder (iOS starts a video most reliably from a touch).
   const [needsTap, setNeedsTap] = useState(false);
+  // What the camera and the video say when there is no picture (shown small, for the support).
+  const [diagnostic, setDiagnostic] = useState("");
   // Bumped to open the camera again (iOS stops it when the app goes to the background).
   const [attempt, setAttempt] = useState(0);
+  const freshRef = useRef(false); // next opening must close the camera first (second tap)
+  const tapsRef = useRef(0);
+  const watchdogRef = useRef(0);
 
   onDetectRef.current = onDetect;
   activeRef.current = active;
+
+  /** After NO_PICTURE_MS without any image, offer the tap and say why. */
+  const armWatchdog = () => {
+    window.clearTimeout(watchdogRef.current);
+    watchdogRef.current = window.setTimeout(() => {
+      const video = videoRef.current;
+      if (video && video.videoWidth) return;
+      setDiagnostic(describe(video));
+      setNeedsTap(true);
+    }, NO_PICTURE_MS);
+  };
 
   useEffect(() => {
     let stream: MediaStream | null = null;
     let timer = 0;
     let stopped = false;
     let decoder: QrDecoder | null = null;
-    let watchdog = 0;
 
     const resume = () => {
       if (document.visibilityState !== "visible" || stopped) return;
       const track = stream?.getVideoTracks()[0];
       if (stream && track?.readyState !== "live") {
+        freshRef.current = true;
         setAttempt((n) => n + 1); // camera taken away while hidden: open it again
       } else {
-        void playVideo();
+        void videoRef.current?.play().catch(() => undefined);
       }
     };
     document.addEventListener("visibilitychange", resume);
-
-    async function playVideo() {
-      const video = videoRef.current;
-      if (!video || stopped) return;
-      try {
-        await video.play();
-        if (video.videoWidth) setNeedsTap(false);
-      } catch {
-        setNeedsTap(true);
-      }
-    }
 
     async function start() {
       if (!navigator.mediaDevices?.getUserMedia) {
@@ -62,33 +67,27 @@ export function QrScanner({ active, onDetect }: Props) {
         return;
       }
       const decoderReady = getQrDecoder(); // loads while the camera starts
-      // Watchdog: some iPhones never deliver a picture and never report an error (black viewfinder).
-      // With no image after a few seconds, the agent is offered a tap, which reopens the camera
-      // from a touch (what iOS accepts most reliably).
-      watchdog = window.setTimeout(() => {
-        const video = videoRef.current;
-        if (!stopped && (!video || !video.videoWidth)) setNeedsTap(true);
-      }, NO_PICTURE_MS);
+      armWatchdog();
+      const fresh = freshRef.current;
+      freshRef.current = false;
       try {
-        stream = await openCamera();
+        stream = await acquireCamera(fresh);
       } catch (err) {
         setError(cameraError(err));
         return;
       }
       const video = videoRef.current;
       if (!video || stopped) {
-        stream.getTracks().forEach((track) => track.stop());
+        releaseCamera(stream);
+        stream = null;
         return;
       }
-      video.onloadeddata = () => setNeedsTap(false);
-      // iOS Safari plays a camera stream only when the element really carries these attributes;
-      // React sets `muted` as a property only, so they are written here before the stream is attached.
-      video.muted = true;
-      video.setAttribute("muted", "");
-      video.setAttribute("playsinline", "");
-      video.setAttribute("autoplay", "");
-      video.srcObject = stream;
-      await playVideo();
+      video.onloadeddata = () => {
+        tapsRef.current = 0;
+        setNeedsTap(false);
+      };
+      attach(video, stream);
+      await video.play().catch(() => undefined); // refused: the watchdog offers the tap
       void enableContinuousFocus(stream);
       try {
         decoder = await decoderReady;
@@ -133,19 +132,30 @@ export function QrScanner({ active, onDetect }: Props) {
     return () => {
       stopped = true;
       window.clearTimeout(timer);
-      window.clearTimeout(watchdog);
+      window.clearTimeout(watchdogRef.current);
       document.removeEventListener("visibilitychange", resume);
-      stream?.getTracks().forEach((track) => track.stop());
+      if (stream) releaseCamera(stream);
     };
   }, [attempt]);
 
+  /**
+   * First tap: plug the running camera into the video again and start it, inside the touch.
+   * Second tap (still nothing): close the camera and open it again.
+   */
   const tapToStart = () => {
     const video = videoRef.current;
+    const stream = video?.srcObject instanceof MediaStream ? video.srcObject : null;
     setNeedsTap(false);
-    if (video?.srcObject && video.videoWidth) {
-      void video.play().catch(() => setAttempt((n) => n + 1));
+    if (video && stream && stream.getVideoTracks()[0]?.readyState === "live" && tapsRef.current === 0) {
+      tapsRef.current = 1;
+      video.srcObject = null;
+      attach(video, stream);
+      void video.play().catch(() => undefined);
+      armWatchdog();
     } else {
-      setAttempt((n) => n + 1); // no picture at all: close the camera and open it again
+      tapsRef.current = 0;
+      freshRef.current = true;
+      setAttempt((n) => n + 1);
     }
   };
 
@@ -156,10 +166,76 @@ export function QrScanner({ active, onDetect }: Props) {
       <canvas ref={canvasRef} hidden />
       <div className="frame" aria-hidden />
       {needsTap && (
-        <button type="button" className="camera-tap" onClick={tapToStart}>{t("camera.tap")}</button>
+        <button type="button" className="camera-tap" onClick={tapToStart}>
+          {t("camera.tap")}
+          {diagnostic && <small>{diagnostic}</small>}
+        </button>
       )}
     </div>
   );
+}
+
+/** iOS Safari plays a camera stream only when the element really carries these attributes;
+ * React sets `muted` as a property only, so they are written before the stream is attached. */
+function attach(video: HTMLVideoElement, stream: MediaStream) {
+  video.muted = true;
+  video.setAttribute("muted", "");
+  video.setAttribute("playsinline", "");
+  video.setAttribute("autoplay", "");
+  video.srcObject = stream;
+}
+
+/** Short state of the camera and the video, e.g. "piste live · vidéo 0 · 0x0 · app". */
+function describe(video: HTMLVideoElement | null): string {
+  const stream = video?.srcObject instanceof MediaStream ? video.srcObject : null;
+  const track = stream?.getVideoTracks()[0];
+  const trackState = track ? `${track.readyState}${track.muted ? " muette" : ""}${track.enabled ? "" : " off"}` : "aucune";
+  const standalone = (navigator as { standalone?: boolean }).standalone || matchMedia("(display-mode: standalone)").matches;
+  const videoState = video ? `${video.readyState} · ${video.videoWidth}x${video.videoHeight}${video.paused ? " pause" : ""}` : "absente";
+  return `piste ${trackState} · vidéo ${videoState} · ${standalone ? "app" : "navigateur"}`;
+}
+
+// --- one camera for the whole app ------------------------------------------------------------
+// In development React mounts the scanner twice in a row; two cameras opened at once, one of them
+// stopped at once, can leave the other one black on iOS. The scanners share a single stream,
+// stopped a moment after the last one lets go.
+let camera: { stream: MediaStream; users: number; stopTimer: number } | null = null;
+let opening: Promise<MediaStream> | null = null;
+
+const isLive = (stream: MediaStream) => stream.getVideoTracks().some((track) => track.readyState === "live");
+
+function stopCamera() {
+  if (!camera) return;
+  window.clearTimeout(camera.stopTimer);
+  camera.stream.getTracks().forEach((track) => track.stop());
+  camera = null;
+}
+
+async function acquireCamera(fresh: boolean): Promise<MediaStream> {
+  if (fresh || (camera && !isLive(camera.stream))) stopCamera();
+  if (!camera) {
+    opening ??= openCamera().finally(() => { opening = null; });
+    const stream = await opening;
+    // Another scanner may have registered the same stream while this one waited.
+    const shared = camera as { stream: MediaStream } | null;
+    if (shared?.stream !== stream) {
+      stopCamera();
+      camera = { stream, users: 0, stopTimer: 0 };
+    }
+  }
+  const current = camera!;
+  window.clearTimeout(current.stopTimer);
+  current.users += 1;
+  return current.stream;
+}
+
+function releaseCamera(stream: MediaStream) {
+  if (!camera || camera.stream !== stream) {
+    stream.getTracks().forEach((track) => track.stop());
+    return;
+  }
+  camera.users -= 1;
+  if (camera.users <= 0) camera.stopTimer = window.setTimeout(stopCamera, 500);
 }
 
 /** Back camera in good resolution; if the phone refuses these settings, the plainest request. */
